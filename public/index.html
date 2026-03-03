@@ -1,0 +1,294 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Online Tic-Tac-Toe</title>
+    <style>
+      body {
+        font-family: Arial, sans-serif;
+        margin: 0;
+        min-height: 100vh;
+        display: grid;
+        place-items: center;
+        background: #0f172a;
+        color: #e2e8f0;
+      }
+      .app {
+        width: min(95vw, 560px);
+        background: #1e293b;
+        border-radius: 12px;
+        padding: 20px;
+        box-shadow: 0 20px 45px rgba(0, 0, 0, 0.35);
+      }
+      h1 {
+        margin-top: 0;
+      }
+      .controls,
+      .join-row {
+        display: flex;
+        gap: 8px;
+        margin-bottom: 10px;
+      }
+      input,
+      button {
+        border: none;
+        border-radius: 8px;
+        padding: 10px 12px;
+      }
+      input {
+        flex: 1;
+        background: #334155;
+        color: #f8fafc;
+      }
+      button {
+        background: #38bdf8;
+        color: #0f172a;
+        font-weight: bold;
+        cursor: pointer;
+      }
+      .board {
+        margin-top: 14px;
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 8px;
+      }
+      .cell {
+        aspect-ratio: 1;
+        border-radius: 10px;
+        background: #334155;
+        color: white;
+        font-size: 2rem;
+      }
+      .status {
+        margin-top: 12px;
+        font-size: 0.95rem;
+      }
+      .meta {
+        color: #94a3b8;
+        font-size: 0.85rem;
+        word-break: break-all;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="app">
+      <h1>Online Tic-Tac-Toe</h1>
+
+      <div class="controls">
+        <button id="createBtn">Create Game</button>
+        <button id="resetBtn" disabled>Reset</button>
+      </div>
+
+      <div class="join-row">
+        <input id="gameIdInput" placeholder="Enter game ID to join" maxlength="32" />
+        <button id="joinBtn">Join Game</button>
+      </div>
+
+      <p class="meta" id="sessionInfo">No game connected.</p>
+      <div class="board" id="board"></div>
+      <p class="status" id="status">Create a game or join one to start.</p>
+    </main>
+
+    <script>
+      const api = {
+        async createGame() {
+          const response = await fetch("/api/games", { method: "POST" });
+          return response.json();
+        },
+        async joinGame(gameId) {
+          const response = await fetch(`/api/games/${gameId}/join`, { method: "POST" });
+          return response.json();
+        },
+        async getGame(gameId, token) {
+          const response = await fetch(`/api/games/${gameId}?token=${encodeURIComponent(token || "")}`);
+          return response.json();
+        },
+        async move(gameId, token, index) {
+          const response = await fetch(`/api/games/${gameId}/move`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ token, index }),
+          });
+          return response.json();
+        },
+        async reset(gameId, token) {
+          const response = await fetch(`/api/games/${gameId}/reset`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ token }),
+          });
+          return response.json();
+        },
+      };
+
+      const state = { gameId: null, token: null, player: null, game: null };
+
+      const boardEl = document.getElementById("board");
+      const statusEl = document.getElementById("status");
+      const sessionInfoEl = document.getElementById("sessionInfo");
+      const gameIdInput = document.getElementById("gameIdInput");
+      const resetBtn = document.getElementById("resetBtn");
+
+      let pollTimer = null;
+
+      function renderBoard() {
+        boardEl.innerHTML = "";
+        const board = state.game?.board || Array(9).fill(null);
+
+        board.forEach((value, index) => {
+          const cell = document.createElement("button");
+          cell.className = "cell";
+          cell.textContent = value || "";
+
+          const canPlay =
+            state.game &&
+            state.game.status === "active" &&
+            state.player === state.game.turn &&
+            !value;
+
+          cell.disabled = !canPlay;
+          cell.addEventListener("click", () => makeMove(index));
+          boardEl.appendChild(cell);
+        });
+      }
+
+      function setStatus(text) {
+        statusEl.textContent = text;
+      }
+
+      function renderSession() {
+        if (!state.gameId) {
+          sessionInfoEl.textContent = "No game connected.";
+          resetBtn.disabled = true;
+          return;
+        }
+
+        sessionInfoEl.textContent = `Game ID: ${state.gameId} | You are: ${state.player || "spectator"}`;
+        resetBtn.disabled = !state.token;
+      }
+
+      function renderGameState() {
+        renderSession();
+        renderBoard();
+
+        if (!state.game) {
+          return;
+        }
+
+        if (state.game.status === "waiting") {
+          setStatus("Waiting for a second player to join.");
+          return;
+        }
+
+        if (state.game.status === "finished") {
+          if (state.game.winner === "draw") {
+            setStatus("Game over: draw.");
+          } else {
+            setStatus(`Game over: ${state.game.winner} wins.`);
+          }
+          return;
+        }
+
+        if (state.player === state.game.turn) {
+          setStatus("Your turn.");
+        } else {
+          setStatus(`Waiting for ${state.game.turn} to move.`);
+        }
+      }
+
+      async function refreshGame() {
+        if (!state.gameId) return;
+
+        const payload = await api.getGame(state.gameId, state.token);
+        if (payload.error) {
+          setStatus(payload.error);
+          return;
+        }
+
+        state.game = payload.game;
+        if (payload.player) {
+          state.player = payload.player;
+        }
+        renderGameState();
+      }
+
+      async function createGame() {
+        const payload = await api.createGame();
+        if (payload.error) {
+          setStatus(payload.error);
+          return;
+        }
+
+        state.gameId = payload.game.id;
+        state.token = payload.token;
+        state.player = payload.player;
+        state.game = payload.game;
+        gameIdInput.value = state.gameId;
+        renderGameState();
+        startPolling();
+      }
+
+      async function joinGame() {
+        const gameId = gameIdInput.value.trim();
+        if (!gameId) {
+          setStatus("Enter a game ID first.");
+          return;
+        }
+
+        const payload = await api.joinGame(gameId);
+        if (payload.error) {
+          setStatus(payload.error);
+          return;
+        }
+
+        state.gameId = gameId;
+        state.token = payload.token;
+        state.player = payload.player;
+        state.game = payload.game;
+        renderGameState();
+        startPolling();
+      }
+
+      async function makeMove(index) {
+        if (!state.gameId || !state.token) return;
+
+        const payload = await api.move(state.gameId, state.token, index);
+        if (payload.error) {
+          setStatus(payload.error);
+          return;
+        }
+
+        state.game = payload.game;
+        renderGameState();
+      }
+
+      async function resetGame() {
+        if (!state.gameId || !state.token) return;
+
+        const payload = await api.reset(state.gameId, state.token);
+        if (payload.error) {
+          setStatus(payload.error);
+          return;
+        }
+
+        state.game = payload.game;
+        renderGameState();
+      }
+
+      function startPolling() {
+        if (pollTimer) {
+          clearInterval(pollTimer);
+        }
+
+        pollTimer = setInterval(refreshGame, 1000);
+      }
+
+      document.getElementById("createBtn").addEventListener("click", createGame);
+      document.getElementById("joinBtn").addEventListener("click", joinGame);
+      document.getElementById("resetBtn").addEventListener("click", resetGame);
+
+      renderGameState();
+    </script>
+  </body>
+</html>
